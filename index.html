@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Qibla kompasi</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#0f1720;--card:#17212b;--txt:#ffffff;--sub:#8b9aa7;--acc:#2ea6ff;--ok:#2ecc71;--bad:#ff5a5f}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--txt);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+body{padding:14px 16px calc(18px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;align-items:center;gap:12px;
+  max-width:460px;margin:0 auto}
+h1{font-size:20px;margin:6px 0 0;text-align:center}
+.row{display:flex;gap:8px;width:100%}
+select{flex:1;min-width:0;background:var(--card);color:var(--txt);border:1px solid #2b3a48;border-radius:12px;padding:11px 12px;font-size:15px}
+button{font:inherit;border:0;border-radius:12px;cursor:pointer}
+.loc{background:var(--card);color:var(--txt);border:1px solid #2b3a48;padding:0 14px;font-size:18px}
+.start{width:100%;background:var(--acc);color:#fff;padding:15px;font-size:17px;font-weight:600}
+.start.hide{display:none}
+.wrap{width:min(88vw,340px);aspect-ratio:1;position:relative}
+svg{width:100%;height:100%;display:block}
+#dial{transition:none}
+.info{width:100%;text-align:center;background:var(--card);border-radius:14px;padding:12px 14px}
+.big{font-size:19px;font-weight:700;min-height:26px}
+.big.ok{color:var(--ok)}
+.sub{color:var(--sub);font-size:14px;margin-top:4px;line-height:1.35}
+.err{color:var(--bad);font-size:14px;text-align:center;line-height:1.4;min-height:0}
+.hint{color:var(--sub);font-size:13px;text-align:center;line-height:1.4}
+#dbg{font-size:11px;opacity:.65}
+</style>
+</head>
+<body>
+<h1 id="title">Qibla kompasi</h1>
+
+<div class="row">
+  <select id="region" aria-label="Hudud"></select>
+  <button class="loc" id="locBtn" title="Joylashuvim">📍</button>
+</div>
+
+<div class="wrap">
+  <svg viewBox="0 0 300 300" aria-hidden="true">
+    <circle cx="150" cy="150" r="140" fill="#17212b" stroke="#2b3a48" stroke-width="2"/>
+    <g id="dial">
+      <g id="ticks"></g>
+      <text x="150" y="52" text-anchor="middle" font-size="22" font-weight="700" fill="#ff5a5f">N</text>
+      <text x="252" y="158" text-anchor="middle" font-size="16" fill="#8b9aa7">E</text>
+      <text x="150" y="262" text-anchor="middle" font-size="16" fill="#8b9aa7">S</text>
+      <text x="48" y="158" text-anchor="middle" font-size="16" fill="#8b9aa7">W</text>
+      <g id="kaabaG" transform="rotate(0 150 150)">
+        <circle cx="150" cy="30" r="17" fill="#0b1118" stroke="#2ecc71" stroke-width="2" id="kaabaRing"/>
+        <text id="kaabaTxt" x="150" y="37" text-anchor="middle" font-size="20">🕋</text>
+      </g>
+    </g>
+    <polygon points="150,2 140,22 160,22" fill="#2ea6ff"/>
+    <circle cx="150" cy="150" r="5" fill="#8b9aa7"/>
+  </svg>
+</div>
+
+<div class="info">
+  <div class="big" id="status">—</div>
+  <div class="sub" id="detail"></div>
+</div>
+
+<button class="start" id="startBtn">Boshlash</button>
+<div class="err" id="err"></div>
+<div class="hint" id="hint"></div>
+<div class="hint" id="dbg"></div>
+
+<script>
+// ------------------------------------------------------------------ pure:start
+var KAABA = {lat: 21.422487, lon: 39.826206};
+function rad(d){ return d * Math.PI / 180; }
+function deg(r){ return r * 180 / Math.PI; }
+function norm360(a){ return ((a % 360) + 360) % 360; }
+// Qiblaning shimoldan soat mili bo'yicha burchagi (boshlang'ich azimut)
+function qiblaBearing(lat, lon){
+  var p1 = rad(lat), p2 = rad(KAABA.lat), dl = rad(KAABA.lon - lon);
+  var y = Math.sin(dl) * Math.cos(p2);
+  var x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return norm360(deg(Math.atan2(y, x)));
+}
+// a - b farqi, -180..180
+function angleDiff(a, b){ return ((a - b + 540) % 360 + 360) % 360 - 180; }
+// alpha/beta/gamma (daraja, mutlaq) -> telefon yuqori chetining (tekis tutilganda)
+// yoki orqa kamerasining (tik tutilganda) shimoldan burchagi
+function compassHeading(alpha, beta, gamma){
+  var a = rad(alpha), b = rad(beta), g = rad(gamma);
+  var cA = Math.cos(a), sA = Math.sin(a), cB = Math.cos(b), sB = Math.sin(b), cG = Math.cos(g), sG = Math.sin(g);
+  var flat = Math.abs(cB * cG) >= 0.6;
+  var east, north;
+  if (flat){            // telefon deyarli tekis: yuqori chet yo'nalishi
+    east = -sA * cB; north = cA * cB;
+  } else {              // telefon tik: orqa kamera yo'nalishi
+    east = -(cA * sG + sA * sB * cG); north = -(sA * sG - cA * sB * cG);
+  }
+  return norm360(deg(Math.atan2(east, north)));
+}
+// aylanma silliqlash
+function smooth(prev, next, k){ return prev == null ? next : norm360(prev + k * angleDiff(next, prev)); }
+// ------------------------------------------------------------------ pure:end
+
+var REGIONS = [
+  ["Toshkent shahri", 41.2995, 69.2401], ["Toshkent viloyati", 41.0000, 69.3600],
+  ["Andijon", 40.7821, 72.3442], ["Buxoro", 39.7747, 64.4286], ["Farg'ona", 40.3864, 71.7864],
+  ["Jizzax", 40.1158, 67.8422], ["Xorazm", 41.5503, 60.6313], ["Namangan", 40.9983, 71.6726],
+  ["Navoiy", 40.0844, 65.3792], ["Qashqadaryo", 38.8606, 65.7891], ["Qoraqalpog'iston", 42.4531, 59.6103],
+  ["Samarqand", 39.6542, 66.9597], ["Sirdaryo", 40.4897, 68.7842], ["Surxondaryo", 37.2242, 67.2783]
+];
+var LAT = {
+  title: "Qibla kompasi", start: "Boshlash", mine: "Mening joylashuvim",
+  qibla: "Qibla", you: "Siz qaragan yo'nalish", turnR: "O'ngga buring", turnL: "Chapga buring",
+  ok: "✅ Qibla shu tomonda", wait: "Boshlash tugmasini bosing",
+  noSensor: "Telefoningizda kompas sensori topilmadi yoki ruxsat berilmadi. Qibla burchagi yuqorida ko'rsatilgan: telefon kompas ilovasida shu burchakka qarang. Sahifani Claude yoki boshqa ilova ichida ochgan bo'lsangiz, sensor ishlamaydi: uni Chrome yoki Telegramda oching.",
+  denied: "Sensorga ruxsat berilmadi. Sozlamalardan ruxsat bering va qayta urinib ko'ring.",
+  locFail: "Joylashuv aniqlanmadi. Ro'yxatdan hududingizni tanlang.",
+  hint: "Telefonni tekis ushlang. Kaaba belgisi tepadagi ko'k uchburchakka to'g'ri kelguncha buriling. Aniqlik past bo'lsa, telefonni havoda «8» shaklida aylantiring.",
+  dirs: ["shimol","shimoli-sharq","sharq","janubi-sharq","janub","janubi-g'arb","g'arb","shimoli-g'arb"]
+};
+var CYR = {
+  title: "Қибла компаси", start: "Бошлаш", mine: "Менинг жойлашувим",
+  qibla: "Қибла", you: "Сиз қараган йўналиш", turnR: "Ўнгга буринг", turnL: "Чапга буринг",
+  ok: "✅ Қибла шу томонда", wait: "Бошлаш тугмасини босинг",
+  noSensor: "Телефонингизда компас сенсори топилмади ёки рухсат берилмади. Қибла бурчаги юқорида кўрсатилган: телефон компас иловасида шу бурчакка қаранг. Саҳифани Claude ёки бошқа илова ичида очган бўлсангиз, сенсор ишламайди: уни Chrome ёки Telegramда очинг.",
+  denied: "Сенсорга рухсат берилмади. Созламалардан рухсат беринг ва қайта уриниб кўринг.",
+  locFail: "Жойлашув аниқланмади. Рўйхатдан ҳудудингизни танланг.",
+  hint: "Телефонни текис ушланг. Каъба белгиси тепадаги кўк учбурчакка тўғри келгунча буриланг. Аниқлик паст бўлса, телефонни ҳавода «8» шаклида айлантиринг.",
+  dirs: ["шимол","шимоли-шарқ","шарқ","жануби-шарқ","жануб","жануби-ғарб","ғарб","шимоли-ғарб"]
+};
+var REG_CYR = ["Тошкент шаҳри","Тошкент вилояти","Андижон","Бухоро","Фарғона","Жиззах","Хоразм","Наманган","Навоий","Қашқадарё","Қорақалпоғистон","Самарқанд","Сирдарё","Сурхондарё"];
+
+var tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
+var q = new URLSearchParams(location.search);
+var S = (q.get("lang") === "cyr") ? CYR : LAT;
+var $ = function(id){ return document.getElementById(id); };
+
+var lat = parseFloat(q.get("lat")), lon = parseFloat(q.get("lon"));
+var havePos = isFinite(lat) && isFinite(lon);
+var heading = null, gotEvent = false, aligned = false, started = false;
+var qibla = 0;
+
+function store(k, v){ try { localStorage.setItem(k, v); } catch (e) {} }
+function load(k){ try { return localStorage.getItem(k); } catch (e) { return null; } }
+
+function buildTicks(){
+  var g = $("ticks"), s = "";
+  for (var a = 0; a < 360; a += 10){
+    var long = a % 30 === 0, r1 = long ? 118 : 124;
+    var x1 = 150 + r1 * Math.sin(rad(a)), y1 = 150 - r1 * Math.cos(rad(a));
+    var x2 = 150 + 132 * Math.sin(rad(a)), y2 = 150 - 132 * Math.cos(rad(a));
+    s += '<line x1="' + x1.toFixed(1) + '" y1="' + y1.toFixed(1) + '" x2="' + x2.toFixed(1) + '" y2="' + y2.toFixed(1) +
+         '" stroke="' + (long ? "#8b9aa7" : "#3a4b5a") + '" stroke-width="' + (long ? 2 : 1) + '"/>';
+  }
+  g.innerHTML = s;
+}
+
+function fillRegions(){
+  var sel = $("region");
+  sel.innerHTML = "";
+  REGIONS.forEach(function(r, i){
+    var o = document.createElement("option");
+    o.value = String(i); o.textContent = (S === CYR) ? REG_CYR[i] : r[0];
+    sel.appendChild(o);
+  });
+  var g = document.createElement("option");
+  g.value = "gps"; g.hidden = true; g.textContent = q.get("place") || S.mine;
+  sel.appendChild(g);
+}
+
+function setPos(la, lo, label){
+  lat = la; lon = lo; havePos = true;
+  qibla = qiblaBearing(lat, lon);
+  if (label === "gps") $("region").value = "gps";
+  render();
+}
+
+function render(){
+  qibla = qiblaBearing(lat, lon);
+  var h = heading == null ? 0 : heading;
+  $("dial").setAttribute("transform", "rotate(" + (-h).toFixed(1) + " 150 150)");
+  $("kaabaG").setAttribute("transform", "rotate(" + qibla.toFixed(1) + " 150 150)");
+  $("kaabaTxt").setAttribute("transform", "rotate(" + (h - qibla).toFixed(1) + " 150 30)");
+  var dirName = S.dirs[Math.floor((qibla + 22.5) / 45) % 8];
+  var detail = S.qibla + ": " + Math.round(qibla) + "° (" + dirName + ")";
+  if (heading != null) detail += " · " + S.you + ": " + Math.round(heading) + "°";
+  $("detail").textContent = detail;
+  var st = $("status");
+  if (heading == null){
+    st.className = "big"; st.textContent = started ? "…" : S.wait;
+  } else {
+    var d = angleDiff(qibla, heading);
+    var ok = Math.abs(d) <= 4;
+    st.className = "big" + (ok ? " ok" : "");
+    st.textContent = ok ? S.ok : ((d > 0 ? S.turnR : S.turnL) + " · " + Math.round(Math.abs(d)) + "°");
+    if (ok && !aligned){ buzz(); }
+    aligned = ok;
+  }
+}
+
+function buzz(){
+  try { if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success"); else if (navigator.vibrate) navigator.vibrate(60); } catch (e) {}
+}
+
+var source = null, evCount = 0, t0 = 0, browserSeen = false, tgState = "-";
+
+function dbg(){
+  $("dbg").textContent = "sensor: " + (source || "yo'q") + " · hodisa: " + evCount + " · tg: " + tgState +
+    " · v" + ((tg && tg.version) || "-");
+}
+
+function onHeading(h, src){
+  // Telegram sensori faqat brauzer sensori ishlamasa (yoki dastlabki 1.5 soniyadan keyin) qabul qilinadi
+  if (src === "tg" && (browserSeen || Date.now() - t0 < 1500)) return;
+  if (src === "browser") browserSeen = true;
+  source = src; evCount++; gotEvent = true;
+  heading = smooth(heading, h, 0.25);
+  $("err").textContent = "";
+  render(); dbg();
+}
+
+function showNoSensor(msg){
+  if (!gotEvent && (msg || !$("err").textContent)) $("err").textContent = msg || S.noSensor;
+}
+
+function browserHandler(e){
+  var h = null;
+  if (typeof e.webkitCompassHeading === "number" && !isNaN(e.webkitCompassHeading)) h = e.webkitCompassHeading;
+  else if ((e.absolute === true || e.type === "deviceorientationabsolute") && e.alpha != null && e.beta != null && e.gamma != null)
+    h = compassHeading(e.alpha, e.beta, e.gamma);
+  if (h != null) onHeading(h, "browser");   // nisbiy (absolut bo'lmagan) qiymatlar kompas emas, e'tiborsiz
+}
+
+function startBrowser(){
+  var go = function(){
+    window.addEventListener("deviceorientationabsolute", browserHandler, true);
+    window.addEventListener("deviceorientation", browserHandler, true);
+  };
+  if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function"){
+    DeviceOrientationEvent.requestPermission().then(function(r){
+      if (r === "granted") go(); else showNoSensor(S.denied);
+    }).catch(function(){ showNoSensor(S.denied); });
+  } else if (typeof DeviceOrientationEvent !== "undefined") { go(); }
+}
+
+function startSensors(){
+  if (started) return;
+  started = true; t0 = Date.now();
+  $("startBtn").classList.add("hide");
+  render();
+  startBrowser();   // iOS ruxsat so'rovi aynan bosish ichida chaqirilishi shart
+  var DO = tg && tg.DeviceOrientation;
+  if (DO && typeof DO.start === "function" && (!tg.isVersionAtLeast || tg.isVersionAtLeast("8.0"))){
+    tgState = "start";
+    tg.onEvent("deviceOrientationChanged", function(){
+      if (DO.alpha == null || DO.beta == null || DO.gamma == null) return;
+      tgState = "ok";
+      onHeading(compassHeading(deg(DO.alpha), deg(DO.beta), deg(DO.gamma)), "tg");
+    });
+    tg.onEvent("deviceOrientationFailed", function(){ tgState = "xato"; dbg(); });
+    try {
+      DO.start({refresh_rate: 60, need_absolute: true}, function(ok){ if (tgState === "start") tgState = ok ? "boshlandi" : "yo'q"; dbg(); });
+    } catch (e) { tgState = "xato"; }
+  } else { tgState = "yo'q"; }
+  dbg();
+  setTimeout(function(){ showNoSensor(); dbg(); }, 4500);
+}
+
+function useMyLocation(){
+  var done = false;
+  var ok = function(la, lo){ if (done) return; done = true; store("kompas_gps", la + "," + lo); setPos(la, lo, "gps"); $("err").textContent = ""; };
+  var fail = function(){ if (!done) $("err").textContent = S.locFail; };
+  try {
+    var LM = tg && tg.LocationManager;
+    if (LM && typeof LM.init === "function"){
+      LM.init(function(){
+        if (LM.isLocationAvailable === false) return;
+        LM.getLocation(function(loc){ if (loc && loc.latitude != null) ok(loc.latitude, loc.longitude); });
+      });
+    }
+  } catch (e) {}
+  if (navigator.geolocation){
+    navigator.geolocation.getCurrentPosition(function(p){ ok(p.coords.latitude, p.coords.longitude); }, fail, {timeout: 8000, maximumAge: 600000});
+  } else { fail(); }
+  setTimeout(fail, 9000);
+}
+
+function init(){
+  if (tg){
+    try { tg.ready(); tg.expand(); if (tg.lockOrientation) tg.lockOrientation(); } catch (e) {}
+    var tp = tg.themeParams || {};
+    var r = document.documentElement.style;
+    if (tp.bg_color) r.setProperty("--bg", tp.bg_color);
+    if (tp.text_color) r.setProperty("--txt", tp.text_color);
+    if (tp.hint_color) r.setProperty("--sub", tp.hint_color);
+    if (tp.secondary_bg_color) r.setProperty("--card", tp.secondary_bg_color);
+    if (tp.button_color) r.setProperty("--acc", tp.button_color);
+  }
+  document.documentElement.lang = (S === CYR) ? "uz-Cyrl" : "uz";
+  $("title").textContent = S.title;
+  $("startBtn").textContent = S.start;
+  $("hint").textContent = S.hint;
+  buildTicks(); fillRegions(); dbg();
+
+  var sel = $("region");
+  if (havePos){
+    sel.value = "gps";
+  } else {
+    var saved = load("kompas_region"), idx = (saved != null && REGIONS[+saved]) ? +saved : 0;
+    sel.value = String(idx); lat = REGIONS[idx][1]; lon = REGIONS[idx][2];
+  }
+  sel.addEventListener("change", function(){
+    if (sel.value === "gps") return;
+    var i = +sel.value; store("kompas_region", i); setPos(REGIONS[i][1], REGIONS[i][2]);
+  });
+  $("locBtn").addEventListener("click", useMyLocation);
+  $("startBtn").addEventListener("click", startSensors);
+  render();
+}
+init();
+</script>
+</body>
+</html>
